@@ -102,3 +102,24 @@ func (l *Ledger) RecordTransaction(id, description string, entries []Entry) (Tra
 
 	return tx, nil
 }
+
+
+func (l *Ledger) GetBalance(accountID string) (int64, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	if _, exists := l.accounts[accountID]; !exists {
+		return 0, fmt.Errorf("account %q does not exist", accountID)
+	}
+
+	var balance int64
+	for _, tx := range l.transactions {
+		for _, entry := range tx.Entries {
+			if entry.AccountID == accountID {
+				balance += entry.Amount
+			}
+		}
+	}
+
+	return balance, nil
+}
