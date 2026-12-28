@@ -50,3 +50,55 @@ func (l *Ledger) CreateAccount(id, name, currency string) (Account, error) {
 
 	return acc, nil
 }
+
+
+func (l *Ledger) RecordTransaction(id, description string, entries []Entry) (Transaction, error) {
+	if id == "" {
+		return Transaction{}, errors.New("transaction ID cannot be empty")
+	}
+	if len(entries) < 2 {
+		return Transaction{}, errors.New("a transaction must have at least 2 entries")
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	var sum int64
+	var expectedCurrency string
+
+	for i, entry := range entries {
+		if entry.Amount == 0 {
+			return Transaction{}, fmt.Errorf("entry %d amount cannot be zero", i)
+		}
+
+		acc, exists := l.accounts[entry.AccountID]
+		if !exists {
+			return Transaction{}, fmt.Errorf("account %q does not exist", entry.AccountID)
+		}
+
+		if i == 0 {
+			expectedCurrency = acc.Currency
+		} else if acc.Currency != expectedCurrency {
+			return Transaction{}, fmt.Errorf("currency mismatch: expected %s, got %s", expectedCurrency, acc.Currency)
+		}
+
+		sum += entry.Amount
+	}
+
+	if sum != 0 {
+		return Transaction{}, fmt.Errorf("transaction is unbalanced: sum of entries is %d, must be 0", sum)
+	}
+
+	entriesCopy := make([]Entry, len(entries))
+	copy(entriesCopy, entries)
+
+	tx := Transaction{
+		ID:          id,
+		Description: description,
+		Entries:     entriesCopy,
+		CreatedAt:   time.Now(),
+	}
+	l.transactions = append(l.transactions, tx)
+
+	return tx, nil
+}
