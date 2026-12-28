@@ -16,8 +16,8 @@ type Ledger struct{
 	transactions []Transaction
 }
 
-func newLedger() *Ledger{
-	return &ledger{
+func NewLedger() *Ledger{
+	return &Ledger{
 		accounts : make(map[string]Account),
 		transactions : []Transaction{},
 	}
