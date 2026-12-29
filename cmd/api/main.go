@@ -76,6 +76,20 @@ func (s *Server) handleGetBalance(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
+	report, err := s.ledger.Reconcile(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if !report.IsBalanced {
+		w.WriteHeader(http.StatusConflict)
+	}
+	json.NewEncoder(w).Encode(report)
+}
+
 func main() {
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
@@ -100,6 +114,7 @@ func main() {
 	mux.HandleFunc("POST /transactions", srv.handleRecordTransaction)
 	mux.HandleFunc("GET /accounts/{id}/balance", srv.handleGetBalance)
 
+	mux.HandleFunc("GET /reconcile", srv.handleReconcile)
 	log.Println("Ledger API listening on :8080")
 	log.Fatal(http.ListenAndServe(":8080", mux))
 }

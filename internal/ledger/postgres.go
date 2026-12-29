@@ -15,6 +15,12 @@ type PostgresLedger struct {
 	pool *pgxpool.Pool
 }
 
+type ReconciliationReport struct {
+	GlobalEntrySum int64    `json:"global_entry_sum"`
+	IsBalanced     bool     `json:"is_balanced"`
+	Mismatches     []string `json:"mismatches"`
+}
+
 func NewPostgresLedger(pool *pgxpool.Pool) *PostgresLedger {
 	return &PostgresLedger{pool: pool}
 }
@@ -191,4 +197,45 @@ func (p *PostgresLedger) getTransactionByID(ctx context.Context, tx pgx.Tx, id s
 		res.Entries = append(res.Entries, e)
 	}
 	return res, rows.Err()
+}
+
+func (p *PostgresLedger) Reconcile(ctx context.Context) (ReconciliationReport, error) {
+	var report ReconciliationReport
+
+	err := p.pool.QueryRow(ctx,
+		`SELECT COALESCE(SUM(amount), 0) FROM entries`,
+	).Scan(&report.GlobalEntrySum)
+	if err != nil {
+		return report, fmt.Errorf("global sum check: %w", err)
+	}
+
+	rows, err := p.pool.Query(ctx, `
+		SELECT a.id, a.balance, COALESCE(SUM(e.amount), 0) AS calculated
+		FROM accounts a
+		LEFT JOIN entries e ON e.account_id = a.id
+		GROUP BY a.id, a.balance
+		HAVING a.balance <> COALESCE(SUM(e.amount), 0)
+	`)
+	if err != nil {
+		return report, fmt.Errorf("mismatch check: %w", err)
+	}
+	defer rows.Close()
+
+	report.Mismatches = []string{}
+	for rows.Next() {
+		var id string
+		var cached, calculated int64
+		if err := rows.Scan(&id, &cached, &calculated); err != nil {
+			return report, err
+		}
+		report.Mismatches = append(report.Mismatches,
+			fmt.Sprintf("account %s: cached=%d calculated=%d", id, cached, calculated),
+		)
+	}
+	if err := rows.Err(); err != nil {
+		return report, err
+	}
+
+	report.IsBalanced = report.GlobalEntrySum == 0 && len(report.Mismatches) == 0
+	return report, nil
 }
