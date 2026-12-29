@@ -20,3 +20,17 @@ A distributed, double-entry ledger system built with Go, PostgreSQL, Docker Comp
 ### 1. Start the distributed stack
 ```powershell
 docker compose up -d --build
+
+
+## Load Test Results
+
+Measured with 20 concurrent workers executing 200 transfers against the API:
+
+| Setup | Elapsed | Throughput | Failed |
+| :--- | :--- | :--- | :--- |
+| Single Go API instance | 708 ms | 282.64 TPS | 0 |
+| 2 Go API instances + Nginx LB | 462 ms (**−34.7%**) | **433.07 TPS (+53.2%)** | 0 |
+
+Scaling horizontally to 2 stateless API replicas behind Nginx improved throughput by **~53.2%** and cut total elapsed time by **~34.7%** with zero failed requests.
+
+Reconciliation after load testing: `global_entry_sum: 0`, `is_balanced: true`, `mismatches: []`.
