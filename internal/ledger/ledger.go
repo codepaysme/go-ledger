@@ -6,21 +6,26 @@ and the first function to add accounts safely.
 */
 
 package ledger
-import "errors"
-import "fmt"
-import "sync"
-import "time"
 
-type Ledger struct{
-	mu sync.RWMutex
-	accounts map[string]Account
+import (
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+)
+
+type Ledger struct {
+	mu           sync.RWMutex
+	accounts     map[string]Account
 	transactions []Transaction
+	txByID       map[string]Transaction
 }
 
-func NewLedger() *Ledger{
+func NewLedger() *Ledger {
 	return &Ledger{
-		accounts : make(map[string]Account),
-		transactions : []Transaction{},
+		accounts:     make(map[string]Account),
+		transactions: []Transaction{},
+		txByID:       make(map[string]Transaction),
 	}
 }
 
@@ -52,7 +57,6 @@ func (l *Ledger) CreateAccount(id, name, currency string) (Account, error) {
 	return acc, nil
 }
 
-
 func (l *Ledger) RecordTransaction(id, description string, entries []Entry) (Transaction, error) {
 	if id == "" {
 		return Transaction{}, errors.New("transaction ID cannot be empty")
@@ -64,6 +68,10 @@ func (l *Ledger) RecordTransaction(id, description string, entries []Entry) (Tra
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	// idempotency check
+	if existingTx, exists := l.txByID[id]; exists {
+		return existingTx, nil
+	}
 	var sum int64
 	var expectedCurrency string
 
@@ -100,10 +108,9 @@ func (l *Ledger) RecordTransaction(id, description string, entries []Entry) (Tra
 		CreatedAt:   time.Now(),
 	}
 	l.transactions = append(l.transactions, tx)
-
+	l.txByID[id] = tx
 	return tx, nil
 }
-
 
 func (l *Ledger) GetBalance(accountID string) (int64, error) {
 	l.mu.RLock()
