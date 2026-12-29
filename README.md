@@ -1,27 +1,22 @@
 # go-ledger
 
-A double-entry ledger and wallet API built in Go and PostgreSQL, focused on financial correctness, concurrency safety, and high-throughput performance.
+A distributed, double-entry ledger system built with Go, PostgreSQL, Docker Compose, and Nginx. Designed for strong consistency under concurrent load, horizontal API scaling, and reduced hot-account row-lock contention.
 
-## Features
+## Architecture
 
-- **Double-entry accounting:** Append-only `entries` table with zero-sum transaction validation.
-- **Exact integer money math:** All amounts stored and calculated as `int64` (paise) to avoid floating-point rounding errors.
-- **Deadlock-free concurrency:** Accounts are locked using `SELECT ... FOR UPDATE` in sorted ID order inside ACID database transactions.
-- **Idempotency:** Duplicate transaction IDs safely return the original transaction using `ON CONFLICT (id) DO NOTHING`.
-- **O(1) balance reads:** Cached `balance` column on `accounts`, updated atomically in the same transaction as entries.
-- **Overdraft protection:** `allow_negative` flag prevents user wallets from dropping below `0` while allowing system accounts to fund deposits.
-- **Reconciliation:** `GET /reconcile` verifies global zero-sum integrity and checks for any drift between cached balances and summed entries.
+![go-ledger architecture](assets/architecture.png)
 
-## Benchmark
+## Key Features
 
-Tested locally against a single Dockerized PostgreSQL 16 instance (`cmd/loadtest/main.go`):
-- **Workers:** 20 concurrent goroutines
-- **Workload:** 200 bidirectional transfers (`A -> B` and `B -> A`)
-- **Result:** 200 succeeded, 0 failed, 0 deadlocks (~282.64 TPS in 708ms)
-- **Conservation check:** `Total A+B = 200000 paise` (expected `200000`)
+- **Double-Entry Accounting:** Every transaction enforces a zero-sum invariant across at least two entries.
+- **Deadlock Prevention:** Accounts are sorted before acquiring `SELECT ... FOR UPDATE` row locks, ensuring consistent lock ordering across concurrent requests.
+- **Idempotency:** Duplicate transaction IDs are safely ignored (`ON CONFLICT (id) DO NOTHING`) and return the original committed transaction.
+- **Currency & Balance Validation:** Prevents mixed-currency entries and overdrafts (unless `allow_negative = TRUE` is explicitly enabled on system accounts).
+- **Hot-Account Sharding:** Splits the system `bank` account into **16 shard rows** (`bank-shard-0` to `bank-shard-15`) to distribute concurrent deposit write locks across independent rows, with aggregated reads via `SUM(balance)`.
+- **Reconciliation Engine:** Verifies both the global zero-sum invariant across `entries` and that cached account balances match the calculated sum of historical entries.
 
 ## Quick Start
 
-1. Start PostgreSQL:
-   ```powershell
-   docker compose up -d
+### 1. Start the distributed stack
+```powershell
+docker compose up -d --build
