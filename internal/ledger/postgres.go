@@ -83,12 +83,17 @@ func (p *PostgresLedger) RecordTransaction(ctx context.Context, id, description 
 	}
 
 	var expectedCurrency string
+	accountBalances := make(map[string]int64, len(accountIDs))
+	allowNegative := make(map[string]bool, len(accountIDs))
+
 	for i, accID := range accountIDs {
 		var currency string
+		var balance int64
+		var canGoNeg bool
 		err = tx.QueryRow(ctx,
-			`SELECT currency FROM accounts WHERE id = $1 FOR UPDATE`,
+			`SELECT currency, balance, allow_negative FROM accounts WHERE id = $1 FOR UPDATE`,
 			accID,
-		).Scan(&currency)
+		).Scan(&currency, &balance, &canGoNeg)
 		if err != nil {
 			return Transaction{}, fmt.Errorf("account %q not found: %w", accID, err)
 		}
@@ -96,6 +101,18 @@ func (p *PostgresLedger) RecordTransaction(ctx context.Context, id, description 
 			expectedCurrency = currency
 		} else if currency != expectedCurrency {
 			return Transaction{}, fmt.Errorf("currency mismatch: expected %s, got %s", expectedCurrency, currency)
+		}
+		accountBalances[accID] = balance
+		allowNegative[accID] = canGoNeg
+	}
+	deltas := make(map[string]int64, len(accountIDs))
+	for _, e := range entries {
+		deltas[e.AccountID] += e.Amount
+	}
+	for accID, delta := range deltas {
+		newBal := accountBalances[accID] + delta
+		if !allowNegative[accID] && newBal < 0 {
+			return Transaction{}, fmt.Errorf("insufficient funds in account %q: balance %d, attempted delta %d", accID, accountBalances[accID], delta)
 		}
 	}
 
