@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"sort"
 	"time"
 
@@ -23,6 +24,13 @@ type ReconciliationReport struct {
 
 func NewPostgresLedger(pool *pgxpool.Pool) *PostgresLedger {
 	return &PostgresLedger{pool: pool}
+}
+
+const SystemBankShards = 16
+
+// PickBankShard returns a random system bank shard ID to spread row-lock contention.
+func PickBankShard() string {
+	return fmt.Sprintf("bank-shard-%d", rand.IntN(SystemBankShards))
 }
 
 func (p *PostgresLedger) CreateAccount(ctx context.Context, id, name, currency string) (Account, error) {
@@ -168,6 +176,18 @@ func (p *PostgresLedger) GetBalance(ctx context.Context, accountID string) (int6
 		return 0, fmt.Errorf("get balance: %w", err)
 	}
 	return balance, nil
+}
+
+// GetSystemBankBalance returns the combined balance across all bank shards.
+func (p *PostgresLedger) GetSystemBankBalance(ctx context.Context) (int64, error) {
+	var total int64
+	err := p.pool.QueryRow(ctx,
+		`SELECT COALESCE(SUM(balance), 0) FROM accounts WHERE id LIKE 'bank-shard-%'`,
+	).Scan(&total)
+	if err != nil {
+		return 0, fmt.Errorf("get system bank balance: %w", err)
+	}
+	return total, nil
 }
 
 func (p *PostgresLedger) getTransactionByID(ctx context.Context, tx pgx.Tx, id string) (Transaction, error) {

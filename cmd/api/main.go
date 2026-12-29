@@ -60,6 +60,57 @@ func (s *Server) handleRecordTransaction(w http.ResponseWriter, r *http.Request)
 	json.NewEncoder(w).Encode(tx)
 }
 
+func (s *Server) handleDeposit(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID          string `json:"id"`
+		AccountID   string `json:"account_id"`
+		Amount      int64  `json:"amount"`
+		Description string `json:"description"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return
+	}
+	if req.Amount <= 0 {
+		http.Error(w, "amount must be positive", http.StatusBadRequest)
+		return
+	}
+	if req.Description == "" {
+		req.Description = "Deposit"
+	}
+
+	shardID := ledger.PickBankShard()
+	entries := []ledger.Entry{
+		{AccountID: shardID, Amount: -req.Amount},
+		{AccountID: req.AccountID, Amount: req.Amount},
+	}
+
+	tx, err := s.ledger.RecordTransaction(r.Context(), req.ID, req.Description, entries)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(tx)
+}
+
+func (s *Server) handleGetBankBalance(w http.ResponseWriter, r *http.Request) {
+	total, err := s.ledger.GetSystemBankBalance(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{
+		"account_group": "bank-shard-*",
+		"shards":        ledger.SystemBankShards,
+		"total_balance": total,
+	})
+}
+
 func (s *Server) handleGetBalance(w http.ResponseWriter, r *http.Request) {
 	accountID := r.PathValue("id")
 
@@ -113,8 +164,10 @@ func main() {
 	mux.HandleFunc("POST /accounts", srv.handleCreateAccount)
 	mux.HandleFunc("POST /transactions", srv.handleRecordTransaction)
 	mux.HandleFunc("GET /accounts/{id}/balance", srv.handleGetBalance)
-
+	mux.HandleFunc("POST /deposits", srv.handleDeposit)
+	mux.HandleFunc("GET /accounts/bank/total", srv.handleGetBankBalance)
 	mux.HandleFunc("GET /reconcile", srv.handleReconcile)
+
 	log.Println("Ledger API listening on :8080")
 	log.Fatal(http.ListenAndServe(":8080", mux))
 }
