@@ -34,6 +34,7 @@ func (p *PostgresLedger) CreateAccount(ctx context.Context, id, name, currency s
 
 	return Account{ID: id, Name: name, Currency: currency}, nil
 }
+
 func (p *PostgresLedger) RecordTransaction(ctx context.Context, id, description string, entries []Entry) (Transaction, error) {
 	if id == "" {
 		return Transaction{}, errors.New("transaction ID cannot be empty")
@@ -64,6 +65,7 @@ func (p *PostgresLedger) RecordTransaction(ctx context.Context, id, description 
 		return Transaction{}, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback(ctx)
+
 	var createdAt time.Time
 	err = tx.QueryRow(ctx,
 		`INSERT INTO transactions (id, description)
@@ -105,6 +107,14 @@ func (p *PostgresLedger) RecordTransaction(ctx context.Context, id, description 
 		if err != nil {
 			return Transaction{}, fmt.Errorf("insert entry: %w", err)
 		}
+
+		_, err = tx.Exec(ctx,
+			`UPDATE accounts SET balance = balance + $1 WHERE id = $2`,
+			e.Amount, e.AccountID,
+		)
+		if err != nil {
+			return Transaction{}, fmt.Errorf("update balance: %w", err)
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -122,21 +132,15 @@ func (p *PostgresLedger) RecordTransaction(ctx context.Context, id, description 
 	}, nil
 }
 
-// sums all entries
 func (p *PostgresLedger) GetBalance(ctx context.Context, accountID string) (int64, error) {
-	var exists bool
-	if err := p.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM accounts WHERE id = $1)`, accountID).Scan(&exists); err != nil {
-		return 0, err
-	}
-	if !exists {
-		return 0, fmt.Errorf("account %q does not exist", accountID)
-	}
-
 	var balance int64
 	err := p.pool.QueryRow(ctx,
-		`SELECT COALESCE(SUM(amount), 0) FROM entries WHERE account_id = $1`,
+		`SELECT balance FROM accounts WHERE id = $1`,
 		accountID,
 	).Scan(&balance)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("account %q does not exist", accountID)
+	}
 	if err != nil {
 		return 0, fmt.Errorf("get balance: %w", err)
 	}
