@@ -1,0 +1,173 @@
+package ledger
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type PostgresLedger struct {
+	pool *pgxpool.Pool
+}
+
+func NewPostgresLedger(pool *pgxpool.Pool) *PostgresLedger {
+	return &PostgresLedger{pool: pool}
+}
+
+func (p *PostgresLedger) CreateAccount(ctx context.Context, id, name, currency string) (Account, error) {
+	if id == "" || name == "" || currency == "" {
+		return Account{}, errors.New("id, name, and currency cannot be empty")
+	}
+
+	_, err := p.pool.Exec(ctx,
+		`INSERT INTO accounts (id, name, currency) VALUES ($1, $2, $3)`,
+		id, name, currency,
+	)
+	if err != nil {
+		return Account{}, fmt.Errorf("create account failed: %w", err)
+	}
+
+	return Account{ID: id, Name: name, Currency: currency}, nil
+}
+func (p *PostgresLedger) RecordTransaction(ctx context.Context, id, description string, entries []Entry) (Transaction, error) {
+	if id == "" {
+		return Transaction{}, errors.New("transaction ID cannot be empty")
+	}
+	if len(entries) < 2 {
+		return Transaction{}, errors.New("a transaction must have at least 2 entries")
+	}
+	var sum int64
+	accountIDSet := make(map[string]struct{}, len(entries))
+	for i, e := range entries {
+		if e.Amount == 0 {
+			return Transaction{}, fmt.Errorf("entry %d amount cannot be zero", i)
+		}
+		sum += e.Amount
+		accountIDSet[e.AccountID] = struct{}{}
+	}
+	if sum != 0 {
+		return Transaction{}, fmt.Errorf("transaction is unbalanced: sum is %d, must be 0", sum)
+	}
+	accountIDs := make([]string, 0, len(accountIDSet))
+	for accID := range accountIDSet {
+		accountIDs = append(accountIDs, accID)
+	}
+	sort.Strings(accountIDs)
+
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return Transaction{}, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	var createdAt time.Time
+	err = tx.QueryRow(ctx,
+		`INSERT INTO transactions (id, description)
+		 VALUES ($1, $2)
+		 ON CONFLICT (id) DO NOTHING
+		 RETURNING created_at`,
+		id, description,
+	).Scan(&createdAt)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return p.getTransactionByID(ctx, tx, id)
+	}
+	if err != nil {
+		return Transaction{}, fmt.Errorf("insert transaction: %w", err)
+	}
+
+	var expectedCurrency string
+	for i, accID := range accountIDs {
+		var currency string
+		err = tx.QueryRow(ctx,
+			`SELECT currency FROM accounts WHERE id = $1 FOR UPDATE`,
+			accID,
+		).Scan(&currency)
+		if err != nil {
+			return Transaction{}, fmt.Errorf("account %q not found: %w", accID, err)
+		}
+		if i == 0 {
+			expectedCurrency = currency
+		} else if currency != expectedCurrency {
+			return Transaction{}, fmt.Errorf("currency mismatch: expected %s, got %s", expectedCurrency, currency)
+		}
+	}
+
+	for _, e := range entries {
+		_, err = tx.Exec(ctx,
+			`INSERT INTO entries (transaction_id, account_id, amount) VALUES ($1, $2, $3)`,
+			id, e.AccountID, e.Amount,
+		)
+		if err != nil {
+			return Transaction{}, fmt.Errorf("insert entry: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return Transaction{}, fmt.Errorf("commit tx: %w", err)
+	}
+
+	entriesCopy := make([]Entry, len(entries))
+	copy(entriesCopy, entries)
+
+	return Transaction{
+		ID:          id,
+		Description: description,
+		Entries:     entriesCopy,
+		CreatedAt:   createdAt,
+	}, nil
+}
+
+// sums all entries
+func (p *PostgresLedger) GetBalance(ctx context.Context, accountID string) (int64, error) {
+	var exists bool
+	if err := p.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM accounts WHERE id = $1)`, accountID).Scan(&exists); err != nil {
+		return 0, err
+	}
+	if !exists {
+		return 0, fmt.Errorf("account %q does not exist", accountID)
+	}
+
+	var balance int64
+	err := p.pool.QueryRow(ctx,
+		`SELECT COALESCE(SUM(amount), 0) FROM entries WHERE account_id = $1`,
+		accountID,
+	).Scan(&balance)
+	if err != nil {
+		return 0, fmt.Errorf("get balance: %w", err)
+	}
+	return balance, nil
+}
+
+func (p *PostgresLedger) getTransactionByID(ctx context.Context, tx pgx.Tx, id string) (Transaction, error) {
+	var res Transaction
+	err := tx.QueryRow(ctx,
+		`SELECT id, description, created_at FROM transactions WHERE id = $1`,
+		id,
+	).Scan(&res.ID, &res.Description, &res.CreatedAt)
+	if err != nil {
+		return Transaction{}, err
+	}
+
+	rows, err := tx.Query(ctx,
+		`SELECT account_id, amount FROM entries WHERE transaction_id = $1`,
+		id,
+	)
+	if err != nil {
+		return Transaction{}, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var e Entry
+		if err := rows.Scan(&e.AccountID, &e.Amount); err != nil {
+			return Transaction{}, err
+		}
+		res.Entries = append(res.Entries, e)
+	}
+	return res, rows.Err()
+}

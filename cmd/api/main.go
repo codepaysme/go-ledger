@@ -1,14 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
-	"go-ledger/internal/ledger"
 	"log"
 	"net/http"
+	"os"
+
+	"go-ledger/internal/ledger"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type Server struct {
-	ledger *ledger.Ledger
+	ledger *ledger.PostgresLedger
 }
 
 func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
@@ -22,7 +27,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	acc, err := s.ledger.CreateAccount(req.ID, req.Name, req.Currency)
+	acc, err := s.ledger.CreateAccount(r.Context(), req.ID, req.Name, req.Currency)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -44,7 +49,7 @@ func (s *Server) handleRecordTransaction(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	tx, err := s.ledger.RecordTransaction(req.ID, req.Description, req.Entries)
+	tx, err := s.ledger.RecordTransaction(r.Context(), req.ID, req.Description, req.Entries)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -58,7 +63,7 @@ func (s *Server) handleRecordTransaction(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleGetBalance(w http.ResponseWriter, r *http.Request) {
 	accountID := r.PathValue("id")
 
-	balance, err := s.ledger.GetBalance(accountID)
+	balance, err := s.ledger.GetBalance(r.Context(), accountID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
@@ -72,7 +77,23 @@ func (s *Server) handleGetBalance(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	srv := &Server{ledger: ledger.NewLedger()}
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		dbURL = "postgres://ledger:secret@localhost:5433/ledger_db?sslmode=disable"
+	}
+
+	pool, err := pgxpool.New(context.Background(), dbURL)
+	if err != nil {
+		log.Fatalf("unable to create connection pool: %v", err)
+	}
+	defer pool.Close()
+
+	if err := pool.Ping(context.Background()); err != nil {
+		log.Fatalf("unable to connect to postgres: %v", err)
+	}
+	log.Println("Connected to PostgreSQL")
+
+	srv := &Server{ledger: ledger.NewPostgresLedger(pool)}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("POST /accounts", srv.handleCreateAccount)
